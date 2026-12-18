@@ -38,7 +38,7 @@ All images have the same size, 288×512 pixels (16:9). Total original size: 2,94
 ## 5. Notes for the Other Stages
 
 - The compression ratio must be computed as `CR = 8 × pixels / file bits`, using the pixel counts above and not the size of the PNG files.
-- The width 512 is a multiple of 64, but the height 288 is not (288 = 4.5 × 64). Every image is therefore padded to 512×320 by repeating its edge pixels before the quadtree tiles are built, and the padding is cropped after decoding.
+- The width 512 is a multiple of 64, but the height 288 is not (288 = 4.5 × 64). Each image is padded to shape **320×512 (height × width)** by repeating its edge pixels before tiling, and the padding is cropped after decoding.
 
 ## 6. Contribution
 
@@ -79,11 +79,11 @@ Uses an **8-byte fixed big-endian header** (`struct.pack(">2sHHBB", b"QT", heigh
 - **Byte `0`:** `padding_bits` (`uint8`, `0–7`)
 - **Bytes `1..`:** MSB-first packed payload bytes (`ceil(N / 8)` bytes)
 
-## 3. Public API (`src/member2/bitstream.py`)
+## 3. Public API (notebook code cell `086484a8`)
 
 For Members 3, 4, 5, and 7:
 
-- `write_bits(bits, path) -> int` — Packs and writes a raw bitstream to `path`; returns total bytes written.
+- `write_bits(bits, path) -> int` — Packs and writes a raw bitstream to `path`; returns total file bits, including the padding header and final-byte padding.
 - `read_bits(path) -> str` — Reads a raw bitstream file and returns the exact `'0'`/`'1'` string.
 - `pack_bits(bits) -> tuple[bytes, int]` — Converts a bit sequence into `(payload_bytes, pad_bits)`.
 - `unpack_bits(data, pad_bits) -> str` — Expands packed bytes and strips trailing `pad_bits`.
@@ -92,9 +92,9 @@ For Members 3, 4, 5, and 7:
 - `write_image_file(bits, path, height, width, threshold) -> int` — Writes the 8-byte header + packed payload; returns total bytes written.
 - `read_image_file(path) -> tuple[str, dict]` — Reads a compressed image file and returns `(bits, header_dict)`.
 
-## 4. Test Results (`tests/member2/test_bitstream.py`)
+## 4. Recorded Bitstream Test Results
 
-Executed `python tests/member2/test_bitstream.py` (all 7 test suites passed, exit code `0`):
+These results came from the standalone test script before the project was consolidated into its required single-notebook submission. The standalone script is not part of the final deliverable.
 
 | Test Suite | Scope Verified | Result |
 | --- | --- | --- |
@@ -113,14 +113,14 @@ Executed `python tests/member2/test_bitstream.py` (all 7 test suites passed, exi
 
 ## 1. Encoding Rules & Bitstream Format
 
-- **Bit representation:** Returns a canonical `'0'`/`'1'` string compatible with `src/member2/bitstream.py`.
+- **Bit representation:** Returns a canonical `'0'`/`'1'` string compatible with the bitstream functions in notebook code cell `086484a8`.
 - **Node flag convention (shared with Member 4's decoder):**
-  - `'0'` **(Leaf node):** Followed immediately by the **8-bit unsigned MSB-first binary** value of the block's rounded mean (`f"{avg:08b}"`), totaling **9 bits per leaf**.
+  - For blocks larger than 1×1, `'0'` **(Leaf node):** Followed immediately by the **8-bit unsigned MSB-first binary** value of the block's rounded mean (`f"{avg:08b}"`), totaling **9 bits**.
   - `'1'` **(Split node):** Followed recursively by its four quadrants in **depth-first order: TL $\rightarrow$ TR $\rightarrow$ BL $\rightarrow$ BR** (**1 bit per split node** plus descendant bits).
+  - A 1×1 leaf has no node flag; it is represented directly by its **8-bit pixel value**.
 - **Leaf condition:** `float(block.max()) - float(block.min()) <= threshold` (avoids `uint8` underflow/overflow and preserves floating-point precision).
 - **Threshold contract:** `threshold` must be an integer in `0–255` (accepting `numbers.Integral` such as `np.int64`, excluding `bool`), matching Member 2's `uint8` binary header.
-- **Uniform 1×1 rule:** A 1×1 block has `max - min == 0 <= threshold`, so it uniformly emits `'0'` + 8-bit pixel value (9 bits).
-- **Rounded average:** `int(round(float(block.mean())))` (standard Python rounding, guaranteed in `0–255`).
+- **Rounded average:** `floor(float(block.mean()) + 0.5)`, as specified, guaranteed in `0–255`.
 - **Quadrant slicing (`half = size // 2`):** `TL = block[:half, :half]`, `TR = block[:half, half:]`, `BL = block[half:, :half]`, `BR = block[half:, half:]`.
 
 ## 2. Worked 4×4 Example (`threshold = 10`)
@@ -139,31 +139,31 @@ Input 4×4 `uint8` block:
   - **TR (2×2):** `86 - 80 = 6 <= 10` $\rightarrow$ **Leaf**, mean `83` (`'0' + '01010011'`)
   - **BL (2×2):** `56 - 50 = 6 <= 10` $\rightarrow$ **Leaf**, mean `53` (`'0' + '00110101'`)
   - **BR (2×2):** `240 - 10 = 230 > 10` $\rightarrow$ **Split** (`'1'`)
-    - **BR-TL:** `200` (`'0' + '11001000'`)
-    - **BR-TR:** `240` (`'0' + '11110000'`)
-    - **BR-BL:** `10` (`'0' + '00001010'`)
-    - **BR-BR:** `90` (`'0' + '01011010'`)
+    - **BR-TL:** `200` (`'11001000'`)
+    - **BR-TR:** `240` (`'11110000'`)
+    - **BR-BL:** `10` (`'00001010'`)
+    - **BR-BR:** `90` (`'01011010'`)
 
-Total output: `2` split nodes + `7` leaf nodes = `2 + 7 × 9 = 65` bits (`10000011010010100110001101011011001000011110000000001010001011010`).
+Total output: `2` split nodes + `3` flagged leaves + `4` unflagged 1×1 leaves = `2 + 3 × 9 + 4 × 8 = 61` bits (`1000001101001010011000110101111001000111100000000101001011010`).
 
-## 3. Public API (`src/member3/quadtree_encoder.py`)
+## 3. Public API (notebook code cell `07e5c275`)
 
 For Members 4, 6, and 7:
 
 - `encode_block(block, threshold) -> str` — Validates a square power-of-2 2D grayscale block (`0–255`) and integer `threshold` (`0–255`), then returns the DFS quadtree `'0'`/`'1'` bitstring.
 - `encode_block_with_stats(block, threshold) -> tuple[str, dict[str, int]]` — Returns `(bits, stats)` with keys `split_nodes`, `leaf_nodes`, `split_bits`, `leaf_flag_bits`, `leaf_value_bits`, `leaf_bits`, and `total_bits`.
 
-## 4. Test Results (`tests/member3/test_quadtree_encoder.py`)
+## 4. Recorded Quadtree Encoder Test Results
 
-Executed `python tests/member3/test_quadtree_encoder.py` (all 7 test suites passed, exit code `0`):
+These results came from the standalone test script before the project was consolidated into its required single-notebook submission. The standalone script is not part of the final deliverable.
 
 | Test Suite | Scope Verified | Result |
 | --- | --- | --- |
-| Hand-verified 4×4 example (`T = 10`) | Exact 65-bit output (`2` splits, `7` leaves) and stats dictionary | Pass |
+| Hand-verified 4×4 example (`T = 10`) | Exact 61-bit output (`2` splits, `7` leaves) and stats dictionary | Pass |
 | Base and boundary blocks | `1×1`, constant `64×64`, worst-case checkerboards (`4×4`, `8×8` at `T=0`), random `64×64` at `T=255` | Pass |
 | DFS traversal order | `2×2` block `[[10, 50], [100, 200]]` verified as `TL -> TR -> BL -> BR` | Pass |
-| Rounding & `uint8` safety | `[[0, 255], [0, 255]]` splits at `T=254` (`37` bits) and yields `round(127.5) == 128` at `T=255` | Pass |
-| Float block `max - min` precision | `[[10.0, 10.9], [10.0, 10.9]]` splits at `T=0` (`37` bits) and merges at `T=1` | Pass |
+| Rounding & `uint8` safety | `[[0, 255], [0, 255]]` splits at `T=254` (`33` bits) and rounds `127.5` half-up to `128` at `T=255` | Pass |
+| Float block `max - min` precision | `[[10.0, 10.9], [10.0, 10.9]]` splits at `T=0` (`33` bits) and merges at `T=1` | Pass |
 | Error handling & validation | 11 invalid cases (shape, range, bool, non-int/out-of-range threshold `10.5`/`256`); `np.int64` threshold accepted | Pass |
 | Real `64×64` dataset tiles + bitstream | Loaded via `load_dataset()`; monotonic bit reduction, stats consistency, and `bitstream` round-trip | Pass |
 
@@ -171,11 +171,22 @@ Executed `python tests/member3/test_quadtree_encoder.py` (all 7 test suites pass
 
 | Tile | Threshold | Total Bits | Split Nodes (Split %) | Leaf Nodes (Leaf %) |
 | --- | ---: | ---: | ---: | ---: |
-| `beach_01` (`data/dataset/beach/beach_01.png`) | `0` | `15,857` | `566` (`3.6%`) | `1,699` (`96.4%`) |
+| `beach_01` (`data/dataset/beach/beach_01.png`) | `0` | `14,669` | `566` (`3.9%`) | `1,699` (`96.1%`) |
 | `beach_01` | `10` | `37` | `1` (`2.7%`) | `4` (`97.3%`) |
 | `beach_01` | `25` | `9` | `0` (`0.0%`) | `1` (`100.0%`) |
 | `beach_01` | `50` | `9` | `0` (`0.0%`) | `1` (`100.0%`) |
-| `cats_01` (`data/dataset/cats/cats_01.png`) | `0` | `38,089` | `1,360` (`3.6%`) | `4,081` (`96.4%`) |
-| `cats_01` | `10` | `18,209` | `650` (`3.6%`) | `1,951` (`96.4%`) |
-| `cats_01` | `25` | `5,413` | `193` (`3.6%`) | `580` (`96.4%`) |
-| `cats_01` | `50` | `1,409` | `50` (`3.5%`) | `151` (`96.5%`) |
+| `cats_01` (`data/dataset/cats/cats_01.png`) | `0` | `34,013` | `1,360` (`4.0%`) | `4,081` (`96.0%`) |
+| `cats_01` | `10` | `16,817` | `650` (`3.9%`) | `1,951` (`96.1%`) |
+| `cats_01` | `25` | `5,245` | `193` (`3.7%`) | `580` (`96.3%`) |
+| `cats_01` | `50` | `1,397` | `50` (`3.6%`) | `151` (`96.4%`) |
+
+## 5. Image-Level Quadtree Codec (notebook code cell `665c6bd1`)
+
+- `pad_image(img)` repeats the final row/column to pad grayscale `uint8` images to multiples of 64.
+- `encode_image(img, path, setting)` encodes 64×64 tiles in row-major order and writes the dimensions, threshold, and padding-bit count in the file header. It returns the file size in bits.
+- `decode_image(path)` decodes solely from the file, rebuilds the padded image, validates that the payload is consumed, then crops to the original dimensions.
+- `decode_block(bits, pos, size)` mirrors the encoder's TL, TR, BL, BR traversal and returns the decoded block and next bit position (notebook code cell `82fee05b`).
+
+An input pixel is one 8-bit grayscale (`uint8`) sample. In the quadtree payload, a 1×1 leaf stores that pixel's 8 value bits directly; a larger leaf stores a 1-bit leaf flag plus its 8-bit rounded average. Split flags, the image header, and final-byte padding also count toward the compressed file size.
+
+The final notebook code cell (`c9777047`) exercises edge padding, bitstream read/write, tile order, lossless reconstruction, lossy reconstruction, and actual on-disk bit counts without relying on separate source or test files.
