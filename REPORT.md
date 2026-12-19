@@ -190,3 +190,294 @@ These results came from the standalone test script before the project was consol
 An input pixel is one 8-bit grayscale (`uint8`) sample. In the quadtree payload, a 1×1 leaf stores that pixel's 8 value bits directly; a larger leaf stores a 1-bit leaf flag plus its 8-bit rounded average. Split flags, the image header, and final-byte padding also count toward the compressed file size.
 
 The final notebook code cell (`c9777047`) exercises edge padding, bitstream read/write, tile order, lossless reconstruction, lossy reconstruction, and actual on-disk bit counts without relying on separate source or test files.
+
+
+# Baseline & Evaluation (Member 5)
+
+**Team 24 · Problem 2 (Quadtree compression) · Data: photos**
+
+## 1. Uniform Quantizer Baseline
+
+The baseline quantizes every pixel on its own with `k` bits (`k = 1…7`),
+as in the lecture. The 256 gray levels are split into `2^k` equal
+intervals of width `step = 256 / 2^k` (`256 >> k` in the code).
+
+-   **Encoder:** the index of a pixel is `q = pixel // step` (an integer
+    from `0` to `2^k − 1`). It is written with exactly `k` bits per
+    pixel, row by row, MSB-first.
+-   **Decoder:** reads `q` back and returns the **middle of the
+    interval**, `q · step + step // 2`. Using the middle halves the
+    error compared with returning an interval edge: the error of every
+    pixel stays within `step / 2`.
+-   **File format (self-contained):** a **35-bit header** (height: 16
+    bits, width: 16 bits, `k`: 3 bits) followed by `height × width × k`
+    index bits. The bits are written with `write_bits`, so the last byte
+    is padded with zeros. The decoder uses only the file.
+-   **File size of one 288×512 image** (`35 + 147,456 · k` bits, rounded
+    up to whole bytes):
+
+  -----------------------------------------------------------------------------------
+    k   step   Levels     Max error  File bits /    Theoretical RMSE    Measured RMSE
+                           (step/2)        image          (step/√12)        (dataset)
+  --- ------ -------- ------------- ------------ ------------------- ----------------
+    1    128        2            64      147,496               36.95            35.88
+
+    2     64        4            32      294,952               18.48            17.77
+
+    3     32        8            16      442,408                9.24             9.10
+
+    4     16       16             8      589,864                4.62             4.61
+
+    5      8       32             4      737,320                2.31             2.34
+
+    6      4       64             2      884,776                1.15             1.22
+
+    7      2      128             1    1,032,232                0.58             0.71
+  -----------------------------------------------------------------------------------
+
+The measured RMSE follows the theory `step / √12` (the error is almost
+uniform inside an interval) within 4% for `k = 1…5`, which confirms the
+baseline is implemented correctly. For `k = 7` the step is 2, so pixels
+`2q` are rebuilt as `2q + 1` (error 1) and pixels `2q + 1` as `2q + 1`
+(error 0): `RMSE = √(0.5) = 0.707`.
+
+## 2. Evaluation Method
+
+Both methods (quadtree and baseline) are measured by the **same
+function**, which receives the encoder and decoder as arguments, so the
+comparison is fair.
+
+For every setting and every one of the 20 images:
+
+1.  The image is encoded to a **real file** on disk. The returned number
+    of bits is checked against the actual file size
+    (`file_bits == file size in bytes × 8`), so every compression ratio
+    comes from the file itself, including the header and the final-byte
+    padding.
+2.  The image is decoded **from that file only**.
+3.  The squared error `(decoded − original)²` is summed over all pixels.
+    The images are converted to `float` first, because subtracting
+    `uint8` values would wrap around (`5 − 10 = 251`).
+
+### Metrics
+
+  --------------------------------------------------------------------------------------------------
+  Metric                              Definition
+  ----------------------------------- --------------------------------------------------------------
+  Total CR                            `8 × total original pixels / total file bits` (all images
+                                      together, original unpadded pixels)
+
+  Total RMSE                          `sqrt( sum of squared errors of all pixels / total pixels )`
+
+  Worst file                          the image with the **lowest CR**
+
+  Per-category values                 the same formulas applied to the 5 images of the category
+  --------------------------------------------------------------------------------------------------
+
+The sum of squared errors is stored per image and combined at the end,
+because RMSE values of different images cannot be averaged directly. The
+total CR is used instead of the mean of the per-image CRs because it
+follows the project definition and does not let highly compressible
+images dominate the result.
+
+**Settings.** Quadtree thresholds `SETTINGS = [0, 8, 16, 32, 64]` and
+baseline `k = 1…7`: 12 settings × 20 images = **240 encode/decode runs**
+through real files (about 20 seconds). Original dataset size: 2,949,120
+pixels = **23,592,960 bits**.
+
+## 3. Public API (notebook cell: *Baseline & Evaluation*)
+
+-   `uniform_encode(img, path, k) -> int`: writes the baseline file
+    (35-bit header + `k` bits per pixel) and returns the number of file
+    bits.
+-   `uniform_decode(path) -> np.ndarray`: rebuilds the `uint8` image
+    from the file only.
+-   `evaluate_method(encode, decode, dataset, setting) -> list[dict]`:
+    encodes and decodes every image through a real file; returns one row
+    per image (`name`, `category`, `pixels`, `file_bits`, `sq_error`).
+-   `summarize(rows) -> (CR, RMSE)`: total CR and RMSE of a group of
+    rows (the whole dataset or one category).
+-   `worst_file(rows) -> dict`: the image with the lowest CR.
+-   `run_evaluation(dataset) -> dict`: evaluates the quadtree at every
+    threshold in `SETTINGS` and the baseline at `k = 1…7`.
+-   `print_overall_table(results)` and `print_category_table(results)`:
+    the two result tables.
+-   `save_results_csv(results, path)`: writes
+    `outputs/evaluation/results.csv` (240 rows:
+    `method, setting, image, category, pixels, file_bits, cr, rmse`),
+    which Member 6 uses for the graphs.
+
+## 4. Results
+
+### 4.1 Overall results (whole dataset, 20 images)
+
+  ---------------------------------------------------------------------------
+  Method          Setting   Total file           CR         RMSE Worst file
+                                  bits                           (lowest CR)
+  ---------- ------------ ------------ ------------ ------------ ------------
+  Quadtree        thr = 0   25,606,432        0.921        0.000 `cats_04`
+                                                                 (0.868)
+
+  Quadtree        thr = 8   13,993,504        1.686        1.398 `cats_04`
+                                                                 (1.057)
+
+  Quadtree       thr = 16    9,587,304        2.461        2.787 `cats_03`
+                                                                 (1.405)
+
+  Quadtree       thr = 32    5,502,224        4.288        5.452 `cats_03`
+                                                                 (2.115)
+
+  Quadtree       thr = 64    2,354,000       10.022       10.068 `night_05`
+                                                                 (3.683)
+
+  Uniform           k = 1    2,949,920        7.998       35.882 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 2    5,899,040        3.999       17.768 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 3    8,848,160        2.666        9.104 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 4   11,797,280        2.000        4.610 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 5   14,746,400        1.600        2.339 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 6   17,695,520        1.333        1.224 all images
+                                                                 have the
+                                                                 same CR
+
+  Uniform           k = 7   20,644,640        1.143        0.707 all images
+                                                                 have the
+                                                                 same CR
+  ---------------------------------------------------------------------------
+
+The baseline spends `k` bits on every pixel, so all images have the same
+CR (`≈ 8 / k`) and there is no worst image for it.
+
+### 4.2 Results per category
+
+**Quadtree (CR / RMSE)**
+
+    Threshold beach            cats             coffee          night
+  ----------- ---------------- ---------------- --------------- ---------------
+            0 1.033 / 0.000    0.879 / 0.000    0.900 / 0.000   0.890 / 0.000
+            8 2.088 / 1.403    1.237 / 1.248    1.844 / 1.450   1.841 / 1.478
+           16 3.145 / 2.894    1.750 / 2.913    2.718 / 2.744   2.716 / 2.583
+           32 6.174 / 5.572    3.178 / 6.099    4.474 / 5.196   4.296 / 4.863
+           64 18.321 / 9.707   8.386 / 11.351   9.187 / 9.939   8.590 / 9.145
+
+**Uniform quantizer (RMSE per category; the CR is the same for all
+categories)**
+
+    k      CR    beach     cats   coffee    night
+  --- ------- -------- -------- -------- --------
+    1   7.998   31.107   35.842   36.413   39.647
+    2   3.999   17.663   18.778   17.593   16.993
+    3   2.666    9.582    9.174    9.074    8.556
+    4   2.000    4.640    4.663    4.563    4.573
+    5   1.600    2.336    2.350    2.325    2.343
+    6   1.333    1.221    1.225    1.224    1.225
+    7   1.143    0.709    0.706    0.707    0.707
+
+### 4.3 Best and worst compressed images (quadtree)
+
+    Threshold Worst image (CR)     Best image (CR)
+  ----------- -------------------- --------------------
+            0 `cats_04` (0.868)    `beach_01` (1.14)
+            8 `cats_04` (1.057)    `coffee_02` (3.18)
+           16 `cats_03` (1.405)    `night_01` (4.70)
+           32 `cats_03` (2.115)    `beach_01` (10.42)
+           64 `night_05` (3.683)   `beach_01` (34.55)
+
+At threshold 64 the per-image CR ranges from 3.68 to 34.55, a factor of
+about 9. The baseline has no such spread. This shows that the quadtree
+adapts to the content of each image.
+
+## 5. Comparison with the Baseline
+
+### 5.1 Same error, how much more compression?
+
+For each quadtree point, the baseline CR at the **same RMSE** is
+estimated by linear interpolation between the two neighbouring baseline
+points (an approximation).
+
+  -------------------------------------------------------------------------
+  Quadtree        Quadtree (CR at   Baseline CR at the                 Gain
+  setting         RMSE)                      same RMSE 
+  --------------- --------------- -------------------- --------------------
+  thr = 8         1.69 at 1.40                  ≈ 1.37               ≈ 1.2×
+
+  thr = 16        2.46 at 2.79                  ≈ 1.68               ≈ 1.5×
+
+  thr = 32        4.29 at 5.45                  ≈ 2.12               ≈ 2.0×
+
+  thr = 64        10.02 at 10.07                ≈ 2.81               ≈ 3.6×
+  -------------------------------------------------------------------------
+
+### 5.2 Same compression, how much less error?
+
+  Quadtree                            Nearest baseline point
+  ----------------------------------- ---------------------------------
+  CR 4.29, RMSE **5.45** (thr = 32)   CR 4.00, RMSE **17.77** (k = 2)
+  CR 2.46, RMSE **2.79** (thr = 16)   CR 2.67, RMSE **9.10** (k = 3)
+
+At the highest compression (thr = 64, CR = 10.0) the baseline cannot
+follow: its best CR is 8.0 (k = 1) with an RMSE of 35.9.
+
+### 5.3 Conclusions
+
+-   The quadtree curve lies **below** the baseline curve at every lossy
+    setting (`thr ≥ 8`), and the gap grows with the threshold. The
+    requirement that the method must beat the uniform quantizer is met.
+-   The reason is that the baseline treats every pixel the same way,
+    while the quadtree stores flat regions (sky, sea, smooth
+    backgrounds) as a few large blocks and spends its bits on edges and
+    texture.
+-   **`beach` compresses best** (CR 18.32 at thr = 64) because it has
+    large smooth areas. **`cats` compresses worst** (CR 8.39) because
+    fur is fine texture, so many blocks must be split.
+-   **`thr = 0` is lossless but CR = 0.921 (\< 1):** each image is
+    padded from 288 to 320 rows (11% more pixels to code) and the tree
+    flags are added on top of 8 bits per pixel, so the file is larger
+    than the original.
+-   **Limitation:** in the near-lossless region (RMSE below about 1.2)
+    the measured quadtree points (thr = 0 and 8) do not cover the gap,
+    while the baseline reaches CR 1.33 and 1.14 with `k = 6` and
+    `k = 7`. Smaller thresholds (for example 2 or 4) were not measured.
+
+## 6. Verification
+
+-   For every (method, setting, image), the returned file bits were
+    checked against the real file size on disk (240 runs passed).
+-   The baseline maximum pixel error was checked to be at most
+    `step / 2` on a sample image, and the measured RMSE agrees with the
+    theoretical `step / √12` (Section 1).
+-   The quadtree totals in 4.1 are consistent with the per-image sample
+    values reported by the decoder test (for example `beach_01`: CR
+    34.55 at thr = 64, and the maximum error never exceeds the
+    threshold).
+-   All numbers in this section are produced by the evaluation cell of
+    the notebook and saved in `outputs/evaluation/results.csv`.
+
+## 7. Notes for the Other Stages
+
+-   `results.csv` has one row per (method, setting, image) and is the
+    input of Member 6's rate--distortion graphs and category analysis.
+-   Total CR and total RMSE are computed exactly as defined in Section 2
+    everywhere in the report, so tables and graphs agree.
+
+## 8. Contribution
+
+Member 5 implemented the uniform-quantizer baseline (encoder and decoder
+with a real file format), the evaluation pipeline (CR from the actual
+file size, RMSE, worst file, overall and per-category tables) for all
+quadtree thresholds and for `k = 1…7`, verified the results, and
+exported `results.csv` for the visualization stage.
